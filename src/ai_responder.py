@@ -26,23 +26,29 @@ class AIResponder:
 
     def select_response_mode(self, search_results: List[Dict]) -> str:
         """
-        検索結果から回答モードを決定（シンプル版）
+        検索結果から回答モードを決定（超厳格版）
+        
+        スコア0.85以上を「高精度」、0.90以上を「最高精度」として判定：
+        - knowledge_only: 最高精度資料が複数（スコア≥0.90が2件以上）
+        - knowledge_primary: 高精度資料が1つ以上（スコア≥0.85が1件以上）
+        - perplexity_only: スコア0.85未満（一般知識のみ）
         """
         if not search_results or len(search_results) == 0:
             return "perplexity_only"
         
         max_score = max(r['score'] for r in search_results)
-        high_score_count = len([r for r in search_results if r['score'] >= 0.75]) # 閾値をやや高めに設定
+        very_high_score_count = len([r for r in search_results if r['score'] >= 0.90])  # 最高精度
+        high_score_count = len([r for r in search_results if r['score'] >= 0.85])  # 高精度
         
-        # ルール1: 高スコアが複数 → ナレッジ優先
-        if max_score >= 0.82 and high_score_count >= 2:
+        # ケース1: 最高精度の資料が複数 → ナレッジのみで十分
+        if max_score >= 0.90 and very_high_score_count >= 2:
+            return "knowledge_only"
+        
+        # ケース2: 高精度の資料が1つ以上 → ナレッジ中心、Perplexityで補足
+        elif max_score >= 0.85 and high_score_count >= 1:
             return "knowledge_primary"
         
-        # ルール2: 高スコアが1つ（または最高スコアがそこそこ高い） → ナレッジ + Web
-        elif max_score >= 0.75:
-            return "knowledge_with_web"
-        
-        # ルール3: スコア低い → Perplexity（一般知識）のみ
+        # ケース3: スコア0.85未満 → Perplexityのみ（一切ナレッジを使わない）
         else:
             return "perplexity_only"
 
@@ -69,10 +75,10 @@ class AIResponder:
 - セクション間には空行を入れる
 """
 
-        if mode == "knowledge_primary":
-            # モード1: 内部ナレッジ優先（詳細）
+        if mode == "knowledge_only":
+            # モード1: ナレッジのみ（最も詳細）
             user_prompt = f"""
-## 🔍 事務所内部資料に基づく詳細回答
+## ✅ 事務所の専門資料に基づく詳細回答
 
 【内部資料】
 {context}
@@ -89,13 +95,14 @@ class AIResponder:
 ## 📞 個別相談のご案内
 
 【指示】
-- 事務所独自の判断基準や裁決事例を中心に、1500〜2000文字程度で詳しく作成してください。
-- Web情報は最新の法令確認などの補足に留めてください。
+- 事務所独自の判断基準や裁決事例を中心に、**1500〜2000文字程度**で詳しく作成してください。
+- Perplexity検索は使用せず、内部資料のみで回答してください。
+- 事務所の専門知見を最大限に活用してください。
 """
             max_tokens = 5000
 
-        elif mode == "knowledge_with_web":
-            # モード2: ナレッジ + Web（中程度）
+        elif mode == "knowledge_primary":
+            # モード2: ナレッジ中心 + Perplexity補足（中程度）
             user_prompt = f"""
 ## 💡 事務所資料と最新情報の統合回答
 
@@ -113,36 +120,28 @@ class AIResponder:
 ## 📞 個別相談のご案内
 
 【指示】
-- 事務所資料とWebからの最新情報を50:50の割合で統合し、1000〜1500文字程度で回答してください。
-- 「事務所資料によれば...」「一般的には...」という形でソースを使い分けて解説してください。
+- 事務所資料を中心に、Perplexityで最新情報を補足し、**1000〜1500文字程度**で回答してください。
+- 「事務所資料によれば...」「最新情報としては...」という形でソースを使い分けて解説してください。
 """
             max_tokens = 3000
 
         else:
-            # モード3: Perplexityのみ（簡潔）
+            # モード3: Perplexityのみ（シンプルで自然な回答）
             user_prompt = f"""
-## 🌐 一般的な税務知識に基づく回答
-
 【質問】
 {user_question}
 
-【状況】
-この件に関する直接的な事務所内部資料が見つからなかったため、一般的な税務知識に基づき回答します。
+【回答の方針】
+この質問に対して、詳しく分かりやすく回答してください。
 
-【回答形式】
-━━━━━━━━━━━━━━━━━━━━━━
-## 📋 一般的な回答
-## 💡 判断のポイント
-## ⚠️ 重要な注意
-## 📞 個別相談のご案内（誘導を強調）
-━━━━━━━━━━━━━━━━━━━━━━
+以下の点を含めてください:
+- 原則的な扱い
+- 例外や特殊なケース（あれば）
+- 実務上の注意点
 
-【指示】
-- 400〜600文字程度で簡潔に回答してください。
-- 内部資料の的外れな引用は一切行わないでください。
-- 個別具体的な判断には事務所への直接相談が必須であることを強調してください。
+構成や表現はあなたの判断で最適な形にしてください。
 """
-            max_tokens = 1500
+            max_tokens = 2000
 
         return self._call_perplexity(system_prompt, user_prompt, max_tokens)
 
@@ -170,9 +169,10 @@ class AIResponder:
                 {"role": "user", "content": user_prompt}
             ],
             "max_tokens": max_tokens,
-            "temperature": 0.3,
+            "temperature": 0.2,  # 0.3 → 0.2 に下げて、より正確な回答を促す
             "search_domain_filter": ["nta.go.jp", "mof.go.jp"],
-            "return_citations": True
+            "return_citations": True,
+            "search_recency_filter": "month"  # 最新1ヶ月の情報を優先
         }
 
         try:
@@ -182,13 +182,24 @@ class AIResponder:
                 result = response.json()
                 answer = result["choices"][0]["message"]["content"]
                 
+                # 引用リンクを追加（クリック可能な形式）
                 citations = result.get("citations", [])
                 if citations:
                     answer += "\n\n━━━━━━━━━━━━━━━━━━━━━━\n"
-                    answer += "📚 参照した外部情報源\n\n"
+                    answer += "### 📚 参照した情報源\n\n"
                     unique_citations = list(dict.fromkeys(citations))
                     for i, citation in enumerate(unique_citations[:5], 1):
-                        answer += f"{i}. {citation}\n"
+                        # クリック可能なMarkdown形式のリンク
+                        answer += f"{i}. [{citation}]({citation})\n"
+                
+                # 個別相談案内を末尾に追加
+                answer += "\n\n━━━━━━━━━━━━━━━━━━━━━━\n"
+                answer += "### 📞 個別相談のご案内\n\n"
+                answer += "この回答は一般的な情報提供です。お客様の具体的な状況に応じた正確な判断のため、当事務所までご相談ください。\n\n"
+                answer += "- 📞 **電話**: 082-258-5512\n"
+                answer += "- 📧 **メール**: info@morikawa-tax.jp\n"
+                answer += "- **初回相談（30分）は無料です**\n"
+                
                 return answer
         except Exception as e:
             raise Exception(f"回答生成エラー: {str(e)}")

@@ -209,60 +209,126 @@ elif st.session_state.step == "processing":
         st.write("📚 事務所内部ナレッジを多角的に探索中...")
         searcher = get_knowledge_search()
         
-        # マルチクエリ検索を実行
-        search_results = searcher.multi_query_search(user_question, top_k=5)
+        # マルチクエリ検索を実行（top_k=10に拡大、min_score=0.3で広めに取得）
+        search_results = searcher.multi_query_search(user_question, top_k=10)
         
         if search_results:
             max_score = max(r['score'] for r in search_results)
-            high_score_count = len([r for r in search_results if r['score'] >= 0.75])
+            very_high_score_count = len([r for r in search_results if r['score'] >= 0.90])  # 最高精度
+            high_score_count = len([r for r in search_results if r['score'] >= 0.85])  # 高精度
+            mid_score_count = len([r for r in search_results if r['score'] >= 0.80])  # 中精度
             
+            # モード判定（ai_responder.pyと同じロジック - 超厳格版）
+            if max_score >= 0.90 and very_high_score_count >= 2:
+                mode = "knowledge_only"
+                mode_label = "✅ 事務所の専門資料のみ使用"
+                mode_description = "最高精度の一致が複数あります。事務所の専門知見のみで詳細に回答します。"
+                mode_color = "success"
+            elif max_score >= 0.85 and high_score_count >= 1:
+                mode = "knowledge_primary"
+                mode_label = "💡 事務所資料 + 最新情報"
+                mode_description = "高精度の一致があります。事務所資料を中心に、最新情報を組み合わせて回答します。"
+                mode_color = "info"
+            else:
+                mode = "perplexity_only"
+                mode_label = "⚠️ 一般的な情報で回答（事務所資料なし）"
+                mode_description = f"スコアが0.85未満のため、事務所資料は使用しません。一般的な税務知識で簡潔に回答し、個別相談へ誘導します。"
+                mode_color = "warning"
+            
+            # 検索結果サマリーの表示
             st.write(f"✅ 検索完了: {len(search_results)}件ヒット")
-            st.caption(f"（最高精度スコア: {max_score:.2f} / 適合資料: {high_score_count}件）")
             
-            # --- 追加: 検索結果の詳細表示 ---
-            with st.expander("🔎 検索結果の詳細を確認する", expanded=False):
-                st.write(f"**検索クエリ:** {user_question}")
-                st.write(f"**ヒット数:** {len(search_results)}件")
-                st.write("")
-                
-                # 上位5件を表示
+            # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            # 【必須】スコア詳細を目立つ形で表示
+            # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            st.info(f"""
+📊 **検索結果**
+- **質問:** {user_question}
+- **ヒット件数:** {len(search_results)}件
+- **最高スコア:** {max_score:.4f}
+- **0.90以上（最高精度）:** {very_high_score_count}件
+- **0.85以上（高精度）:** {high_score_count}件
+- **0.80以上（中精度）:** {mid_score_count}件
+- **選択モード:** `{mode}`
+""")
+            
+            # 上位5件の詳細を展開可能で表示
+            with st.expander("🔍 検索詳細（上位5件）", expanded=False):
                 for i, result in enumerate(search_results[:5], 1):
                     score = result['score']
                     source = result.get('file_name', result.get('metadata', {}).get('source', '不明'))
-                    text_preview = result['text'][:150].replace('\n', ' ') + "..."
+                    text_preview = result['text'][:100].replace('\n', ' ') + "..."
                     
-                    # スコアに応じた色分け絵文字
-                    if score >= 0.8:
-                        score_color = "🟢"
-                    elif score >= 0.7:
-                        score_color = "🟡"
-                    elif score >= 0.6:
-                        score_color = "🟠"
+                    # スコアで色分けアイコン（2段階表示）
+                    if score >= 0.90:
+                        icon = "🟢🟢"
+                        score_label = "最高精度"
+                    elif score >= 0.85:
+                        icon = "🟢"
+                        score_label = "高精度"
+                    elif score >= 0.80:
+                        icon = "🟡"
+                        score_label = "中精度"
+                    elif score >= 0.70:
+                        icon = "🟠"
+                        score_label = "低精度"
                     else:
-                        score_color = "🔴"
+                        icon = "🔴"
+                        score_label = "関連性低"
                     
                     st.markdown(f"""
-                    **第{i}位** {score_color} スコア: **{score:.4f}**
-                    
-                    - **資料名:** {source}
-                    - **内容プレビュー:**  
-                      {text_preview}
-                    
-                    ---
-                    """)
+**{icon} 第{i}位: スコア {score:.4f}** ({score_label})
+- **資料:** {source}
+- **内容:** {text_preview}
+""")
+                    st.divider()
             
-            # モード判定とUI表示（AIResponderのロジックを反映）
-            if max_score >= 0.82 and high_score_count >= 2:
-                st.success("✅ 事務所内部資料に精通した情報があります。知見を優先して回答します。")
-                knowledge_status = "ナレッジ優先モード"
-            elif max_score >= 0.75:
-                st.info("💡 事務所資料と最新の情報を組み合わせて、バランスよく回答します。")
-                knowledge_status = "統合回答モード"
+            # モード判定結果を分かりやすく表示
+            if mode_color == "success":
+                st.success(f"**{mode_label}**\n\n{mode_description}")
+            elif mode_color == "info":
+                st.info(f"**{mode_label}**\n\n{mode_description}")
             else:
-                st.warning("⚠️ 事務所資料に該当がなかったため、一般的な税務知識で簡潔に回答します。")
-                knowledge_status = "一般知識モード"
+                st.warning(f"**{mode_label}**\n\n{mode_description}")
+            
+            # --- 全件デバッグ情報（展開可能） ---
+            with st.expander("🔎 全検索結果（上位10件・デバッグ用）", expanded=False):
+                st.write(f"**検索クエリ:** {user_question}")
+                st.write(f"**ヒット数:** {len(search_results)}件")
+                st.write(f"**判定モード:** {mode}")
+                st.write("")
                 
-            status.update(label=f"✅ 分析完了 ({knowledge_status})", state="complete")
+                # 上位10件を表示
+                for i, result in enumerate(search_results[:10], 1):
+                    score = result['score']
+                    source = result.get('file_name', result.get('metadata', {}).get('source', '不明'))
+                    text_preview = result['text'][:100].replace('\n', ' ') + "..."
+                    
+                    # スコアに応じた色分け絵文字（超厳格基準）
+                    if score >= 0.90:
+                        score_color = "🟢"
+                        score_label = "最高精度"
+                    elif score >= 0.85:
+                        score_color = "🟡"
+                        score_label = "高精度"
+                    elif score >= 0.80:
+                        score_color = "🟠"
+                        score_label = "中精度"
+                    else:
+                        score_color = "🔴"
+                        score_label = "低精度・関連性低"
+                    
+                    st.markdown(f"""
+**第{i}位** {score_color} スコア: **{score:.4f}** ({score_label})
+
+- **資料名:** {source}
+- **内容プレビュー:**  
+  {text_preview}
+
+---
+""")
+            
+            status.update(label=f"✅ 分析完了 ({mode_label})", state="complete")
         else:
             st.write("⚠️ 事務所ナレッジに関連する情報が見つかりませんでした。一般的な知識で構成します。")
             status.update(label="✅ 分析完了（ナレッジなし）", state="complete")
@@ -283,10 +349,16 @@ elif st.session_state.step == "processing":
             
             if search_results:
                 max_score = max(r['score'] for r in search_results)
-                if max_score >= 0.75:
-                    badges_html += '<span class="result-badge source-badge">📂 事務所知見 統合済</span>'
+                very_high_score_count = len([r for r in search_results if r['score'] >= 0.90])
+                high_score_count = len([r for r in search_results if r['score'] >= 0.85])
+                
+                # モード判定に基づいたバッジ表示（超厳格版）
+                if max_score >= 0.90 and very_high_score_count >= 2:
+                    badges_html += '<span class="result-badge source-badge">✅ 事務所専門資料のみ使用</span>'
+                elif max_score >= 0.85 and high_score_count >= 1:
+                    badges_html += '<span class="result-badge source-badge">💡 事務所資料 + 最新情報</span>'
                 else:
-                    badges_html += '<span class="result-badge source-badge">🌐 一般的知識による回答</span>'
+                    badges_html += '<span class="result-badge source-badge">⚠️ 一般的知識のみ（事務所資料なし）</span>'
             
             badges_html += '<span class="result-badge source-badge">🏛️ 国税庁・財務省ソース 参照</span>'
             badges_html += '</div>'
