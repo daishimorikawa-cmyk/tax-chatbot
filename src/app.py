@@ -221,14 +221,14 @@ elif st.session_state.step == "processing":
             # モード判定（ai_responder.pyと同じロジック - 超厳格版）
             if max_score >= 0.90 and very_high_score_count >= 2:
                 mode = "knowledge_only"
-                mode_label = "✅ 事務所の専門資料のみ使用"
-                mode_description = "最高精度の一致が複数あります。事務所の専門知見のみで詳細に回答します。"
+                mode_label = "✅ 事務所の専門資料に基づく詳細回答"
+                mode_description = "最高精度の一致が複数あります。事務所の専門知見を詳しく展開し、Web情報で補完します。（1,500〜2,200文字）"
                 mode_color = "success"
             elif max_score >= 0.85 and high_score_count >= 1:
                 mode = "knowledge_primary"
-                mode_label = "💡 事務所資料 + 最新情報"
-                mode_description = "高精度の一致があります。事務所資料を中心に、最新情報を組み合わせて回答します。"
-                mode_color = "info"
+                mode_label = "✅ 事務所資料に基づく詳細回答"
+                mode_description = "高精度の一致があります。事務所資料を詳しく展開し、Web情報で補完します。（1,500〜2,200文字）"
+                mode_color = "success"  # info → success に変更
             else:
                 mode = "perplexity_only"
                 mode_label = "⚠️ 一般的な情報で回答（事務所資料なし）"
@@ -337,11 +337,87 @@ elif st.session_state.step == "processing":
     ai = get_ai_responder()
     with st.spinner("✍️ 専門的な知見と最新情報を統合して回答を作成中..."):
         try:
-            ai_answer = ai.generate_response(
+            response_data = ai.generate_response(
                 user_question=user_question,
                 search_results=search_results,
                 q_category_label=selected_cat
             )
+            
+            # レスポンス形式に応じて表示を構築
+            mode = response_data['mode']
+            
+            if mode == 'knowledge_primary':
+                # ナレッジ優先モード: 事務所資料とPerplexityを別々に表示
+                
+                # 1. 事務所資料セクション（Perplexityで整理されたもの）
+                knowledge_section = f"""
+## 📋 事務所の判断基準と実務ポイント
+
+{response_data['knowledge_summary']}
+"""
+                
+                # 2. Perplexityセクション（そのまま全文表示）
+                perplexity_section = f"""
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+## 📖 一般的な説明と税務上の扱い
+
+{response_data['perplexity_response']}
+"""
+                
+                # 3. 引用リンクセクション
+                citations_section = ""
+                if response_data.get('citations'):
+                    citations_section = "\n\n━━━━━━━━━━━━━━━━━━━━━━\n\n### 📚 参照した情報源\n\n"
+                    for i, citation in enumerate(response_data['citations'][:5], 1):
+                        citations_section += f"{i}. [{citation}]({citation})\n"
+                
+                # 4. 個別相談案内
+                consultation_section = f"""
+
+━━━━━━━━━━━━━━━━━━━━━━
+
+### 📞 個別相談のご案内
+
+この回答は一般的な情報提供です。お客様の具体的な状況に応じた正確な判断のため、当事務所までご相談ください。
+
+- 📞 **電話**: {config.OFFICE_PHONE}
+- 📧 **メール**: info@morikawa-tax.jp
+- **初回相談（30分）は無料です**
+"""
+                
+                # 全体を結合
+                ai_answer = knowledge_section + perplexity_section + citations_section + consultation_section
+                
+            else:
+                # Perplexityのみモード
+                perplexity_section = f"""
+{response_data['perplexity_response']}
+"""
+                
+                # 引用リンクセクション
+                citations_section = ""
+                if response_data.get('citations'):
+                    citations_section = "\n\n━━━━━━━━━━━━━━━━━━━━━━\n\n### 📚 参照した情報源\n\n"
+                    for i, citation in enumerate(response_data['citations'][:5], 1):
+                        citations_section += f"{i}. [{citation}]({citation})\n"
+                
+                # 個別相談案内
+                consultation_section = f"""
+
+━━━━━━━━━━━━━━━━━━━━━━
+
+### 📞 個別相談のご案内
+
+この回答は一般的な情報提供です。お客様の具体的な状況に応じた正確な判断のため、当事務所までご相談ください。
+
+- 📞 **電話**: {config.OFFICE_PHONE}
+- 📧 **メール**: info@morikawa-tax.jp
+- **初回相談（30分）は無料です**
+"""
+                
+                ai_answer = perplexity_section + citations_section + consultation_section
             
             # ソースバッジの作成
             badges_html = '<div style="margin-top: 2rem;">'
@@ -354,9 +430,9 @@ elif st.session_state.step == "processing":
                 
                 # モード判定に基づいたバッジ表示（超厳格版）
                 if max_score >= 0.90 and very_high_score_count >= 2:
-                    badges_html += '<span class="result-badge source-badge">✅ 事務所専門資料のみ使用</span>'
+                    badges_html += '<span class="result-badge source-badge">✅ 事務所専門資料 + 一般説明</span>'
                 elif max_score >= 0.85 and high_score_count >= 1:
-                    badges_html += '<span class="result-badge source-badge">💡 事務所資料 + 最新情報</span>'
+                    badges_html += '<span class="result-badge source-badge">💡 事務所資料 + 一般説明</span>'
                 else:
                     badges_html += '<span class="result-badge source-badge">⚠️ 一般的知識のみ（事務所資料なし）</span>'
             

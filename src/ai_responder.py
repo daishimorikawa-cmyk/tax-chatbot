@@ -59,105 +59,84 @@ class AIResponder:
         q_category_label: str = None,
         office_name: str = "森川税理士事務所",
         office_phone: str = "082-258-5512"
-    ) -> str:
+    ) -> Dict:
         """
-        決定されたモードに基づき回答を生成
+        決定されたモードに基づき回答を生成（Perplexity API 2回呼び出し）
+        
+        Returns:
+            Dict: {
+                'mode': str,  # 'knowledge_primary' or 'perplexity_only'
+                'knowledge_summary': str or None,  # 事務所資料の整理（Perplexityで整理）
+                'perplexity_response': str,  # Perplexityの検索結果（そのまま）
+                'citations': List[str]  # Perplexityの引用リンク
+            }
         """
         mode = self.select_response_mode(search_results)
-        context = self._format_knowledge(search_results)
         
-        system_prompt = f"""あなたは{office_name}のAI税務アシスタントです。
-実務的で信頼性の高い回答を提供してください。
+        if mode == "knowledge_only" or mode == "knowledge_primary":
+            # ナレッジ優先モード: 2段階処理
+            
+            # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            # 処理1: 事務所資料の整理（Perplexityで整理）
+            # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            knowledge_texts = []
+            for result in search_results[:5]:
+                knowledge_texts.append(result['text'])
+            knowledge_context = "\n\n".join(knowledge_texts)
+            
+            knowledge_summary = self._summarize_knowledge_with_perplexity(
+                user_question, knowledge_context
+            )
+            
+            # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            # 処理2: 一般的な説明（Perplexityで検索）
+            # ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+            perplexity_data = self._get_perplexity_search(user_question)
+            
+            return {
+                'mode': 'knowledge_primary',
+                'knowledge_summary': knowledge_summary,
+                'perplexity_response': perplexity_data['content'],
+                'citations': perplexity_data['citations']
+            }
+        else:
+            # Perplexityのみモード（検索のみ）
+            perplexity_data = self._get_perplexity_search(user_question)
+            
+            return {
+                'mode': 'perplexity_only',
+                'knowledge_summary': None,
+                'perplexity_response': perplexity_data['content'],
+                'citations': perplexity_data['citations']
+            }
+    
+    def _summarize_knowledge_with_perplexity(self, question: str, knowledge_context: str) -> str:
+        """
+        処理1: 事務所資料をPerplexity APIで整理
+        （search_recency_filter なし = Web検索しない、資料整理のみ）
+        """
+        system_prompt = """あなたは税理士事務所のAI税務アシスタントです。
+提供された事務所資料を整理して分かりやすく説明してください。
 
 【読みやすさのルール】
 - 重要な用語は **太字** にする
 - 適宜 ━━━━━━━━━━━━━━━━━━━━━━ を使って区切る
 - セクション間には空行を入れる
 """
-
-        if mode == "knowledge_only":
-            # モード1: ナレッジのみ（最も詳細）
-            user_prompt = f"""
-## ✅ 事務所の専門資料に基づく詳細回答
-
-【内部資料】
-{context}
-
-【質問】
-{user_question}
-
-【回答形式】
-## 📋 概要
-## 🔍 詳しい説明（事務所知見をフル活用）
-## 💡 実務上のポイント
-## 📖 具体的なケーススタディ
-## ⚠️ 注意点
-## 📞 個別相談のご案内
-
-【指示】
-- 事務所独自の判断基準や裁決事例を中心に、**1500〜2000文字程度**で詳しく作成してください。
-- Perplexity検索は使用せず、内部資料のみで回答してください。
-- 事務所の専門知見を最大限に活用してください。
-"""
-            max_tokens = 5000
-
-        elif mode == "knowledge_primary":
-            # モード2: ナレッジ中心 + Perplexity補足（中程度）
-            user_prompt = f"""
-## 💡 事務所資料と最新情報の統合回答
-
-【内部資料】
-{context}
-
-【質問】
-{user_question}
-
-【回答形式】
-## 📋 概要
-## 🔍 詳しい説明（知見と一般論の統合）
-## 💡 実務上のポイント
-## ⚠️ 注意点
-## 📞 個別相談のご案内
-
-【指示】
-- 事務所資料を中心に、Perplexityで最新情報を補足し、**1000〜1500文字程度**で回答してください。
-- 「事務所資料によれば...」「最新情報としては...」という形でソースを使い分けて解説してください。
-"""
-            max_tokens = 3000
-
-        else:
-            # モード3: Perplexityのみ（シンプルで自然な回答）
-            user_prompt = f"""
-【質問】
-{user_question}
-
-【回答の方針】
-この質問に対して、詳しく分かりやすく回答してください。
-
-以下の点を含めてください:
-- 原則的な扱い
-- 例外や特殊なケース（あれば）
-- 実務上の注意点
-
-構成や表現はあなたの判断で最適な形にしてください。
-"""
-            max_tokens = 2000
-
-        return self._call_perplexity(system_prompt, user_prompt, max_tokens)
-
-    def _format_knowledge(self, results: List[Dict]) -> str:
-        if not results: return "（関連データなし）"
-        formatted = ""
-        # スコアが高い上位に絞る
-        relevant_results = [r for r in results if r['score'] >= 0.7]
-        if not relevant_results: return "（直接関連する事務所資料なし）"
         
-        for i, r in enumerate(relevant_results[:3], 1):
-            source = r.get('file_name', '不明')
-            formatted += f"\n--- 事務所資料{i} (出典: {source}, スコア: {r['score']:.2f}) ---\n{r['text']}\n"
-        return formatted
+        user_prompt = f"""
+以下の事務所資料に基づいて、「{question}」について説明してください。
 
-    def _call_perplexity(self, system_prompt: str, user_prompt: str, max_tokens: int) -> str:
+【事務所資料】
+{knowledge_context}
+
+【指示】
+- 事務所資料の内容を整理して、分かりやすく説明
+- 判断基準、ポイント、注意点を含める
+- 800〜1,200文字程度
+- 構成は自由（見出し、箇条書きなど使ってOK）
+"""
+        
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json"
@@ -168,38 +147,83 @@ class AIResponder:
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt}
             ],
-            "max_tokens": max_tokens,
-            "temperature": 0.2,  # 0.3 → 0.2 に下げて、より正確な回答を促す
-            "search_domain_filter": ["nta.go.jp", "mof.go.jp"],
-            "return_citations": True,
-            "search_recency_filter": "month"  # 最新1ヶ月の情報を優先
+            "max_tokens": 2500,
+            "temperature": 0.2
+            # return_citations と search_recency_filter は指定しない
+            # → Web検索せず、提供された資料のみを整理
         }
-
+        
         try:
             with httpx.Client(timeout=60.0) as client:
                 response = client.post(self.api_url, headers=headers, json=payload)
                 response.raise_for_status()
                 result = response.json()
-                answer = result["choices"][0]["message"]["content"]
                 
-                # 引用リンクを追加（クリック可能な形式）
-                citations = result.get("citations", [])
-                if citations:
-                    answer += "\n\n━━━━━━━━━━━━━━━━━━━━━━\n"
-                    answer += "### 📚 参照した情報源\n\n"
-                    unique_citations = list(dict.fromkeys(citations))
-                    for i, citation in enumerate(unique_citations[:5], 1):
-                        # クリック可能なMarkdown形式のリンク
-                        answer += f"{i}. [{citation}]({citation})\n"
-                
-                # 個別相談案内を末尾に追加
-                answer += "\n\n━━━━━━━━━━━━━━━━━━━━━━\n"
-                answer += "### 📞 個別相談のご案内\n\n"
-                answer += "この回答は一般的な情報提供です。お客様の具体的な状況に応じた正確な判断のため、当事務所までご相談ください。\n\n"
-                answer += "- 📞 **電話**: 082-258-5512\n"
-                answer += "- 📧 **メール**: info@morikawa-tax.jp\n"
-                answer += "- **初回相談（30分）は無料です**\n"
-                
-                return answer
+                return result["choices"][0]["message"]["content"]
         except Exception as e:
-            raise Exception(f"回答生成エラー: {str(e)}")
+            raise Exception(f"事務所資料の整理エラー: {str(e)}")
+    
+    def _get_perplexity_search(self, question: str) -> Dict:
+        """
+        処理2: Perplexity APIでWeb検索して一般的な説明を取得
+        （search_recency_filter あり = Web検索する）
+        """
+        system_prompt = """あなたは税務の専門家です。
+質問に対して、一般的な説明と税務上の扱いを詳しく回答してください。
+
+【読みやすさのルール】
+- 重要な用語は **太字** にする
+- 適宜 ━━━━━━━━━━━━━━━━━━━━━━ を使って区切る
+- セクション間には空行を入れる
+"""
+        
+        user_prompt = f"""
+【質問】
+{question}
+
+【回答の方針】
+この質問に対して、一般的な説明と税務上の扱いを詳しく回答してください。
+
+以下の点を含めてください:
+- 基本的な定義や概念
+- 原則的な扱い
+- 判断のポイント
+- 例外や特殊なケース（あれば）
+- 実務上の注意点
+
+**800〜1,200文字程度**で、詳しく分かりやすく説明してください。
+構成や表現はあなたの判断で最適な形にしてください。
+"""
+        
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json"
+        }
+        payload = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt}
+            ],
+            "max_tokens": 2000,
+            "temperature": 0.2,
+            "return_citations": True,
+            "search_recency_filter": "month"
+            # Web検索して最新情報を含める
+        }
+        
+        try:
+            with httpx.Client(timeout=60.0) as client:
+                response = client.post(self.api_url, headers=headers, json=payload)
+                response.raise_for_status()
+                result = response.json()
+                
+                content = result["choices"][0]["message"]["content"]
+                citations = result.get("citations", [])
+                
+                return {
+                    'content': content,
+                    'citations': list(dict.fromkeys(citations))  # 重複削除
+                }
+        except Exception as e:
+            raise Exception(f"一般的な説明の取得エラー: {str(e)}")
