@@ -1,0 +1,11 @@
+streamlit
+chromadb
+sentence-transformers
+PyPDF2
+pdfplumber
+python-docx
+pytesseract
+Pillow
+python-dotenv
+openai
+httpx
