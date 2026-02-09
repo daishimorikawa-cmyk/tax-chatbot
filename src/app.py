@@ -16,6 +16,7 @@ from knowledge_search import KnowledgeSearch
 from ai_responder import AIResponder
 from tax_classifier import classify_tax_category
 from guardrails import is_forbidden_question, get_forbidden_response
+from pdf_generator import generate_pdf
 
 # ========================================
 # サービス・初期化
@@ -456,13 +457,49 @@ elif st.session_state.step == "processing":
 # 4. 結果表示ステップ
 elif st.session_state.step == "result":
     # 履歴を表示
-    for m in st.session_state.messages:
+    for idx, m in enumerate(st.session_state.messages):
         role_class = "user" if m["role"] == "user" else "assistant"
         label = "👤 お客様のご質問" if m["role"] == "user" else "🤖 AI税理士の回答"
         with st.container():
             st.markdown(f'<div class="chat-message {role_class}"><div class="role-label">{label}</div>', unsafe_allow_html=True)
             st.markdown(f'<div class="answer-text">{m["content"]}</div>', unsafe_allow_html=True)
             st.markdown('</div>', unsafe_allow_html=True)
+            
+            # アシスタントの回答の後にPDF保存ボタンを追加
+            if m["role"] == "assistant":
+                st.markdown("---")
+                
+                # 対応する質問を取得
+                user_question = ""
+                user_category = ""
+                if idx > 0 and st.session_state.messages[idx-1]["role"] == "user":
+                    user_question = st.session_state.messages[idx-1]["content"]
+                    user_category = st.session_state.messages[idx-1].get("category", "")
+                
+                # PDF保存ボタン
+                pdf_button_key = f"pdf_button_{idx}"
+                if st.button("📄 この回答をPDFで保存", key=pdf_button_key, use_container_width=True):
+                    try:
+                        # PDF生成
+                        pdf_buffer = generate_pdf(
+                            question=user_question,
+                            category=user_category,
+                            answer=m["content"],
+                            timestamp=datetime.now().strftime("%Y年%m月%d日 %H:%M")
+                        )
+                        
+                        # ダウンロードボタンを表示
+                        st.download_button(
+                            label="💾 PDFをダウンロード",
+                            data=pdf_buffer,
+                            file_name=f"税務相談_{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf",
+                            mime="application/pdf",
+                            key=f"download_{idx}",
+                            use_container_width=True
+                        )
+                        st.success("✅ PDFを生成しました。ダウンロードボタンをクリックしてください。")
+                    except Exception as e:
+                        st.error(f"PDF生成エラー: {str(e)}")
             
     st.markdown("---")
     if st.button("🔄 新しい質問をする", use_container_width=True, type="primary"):
