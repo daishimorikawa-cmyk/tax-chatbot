@@ -24,7 +24,7 @@ from pdf_generator import generate_pdf
 
 @st.cache_resource
 def get_knowledge_search():
-    persist_dir = str(Path(__file__).parent.parent / "data" / "vectorstore")
+    persist_dir = str(Path(__file__).parent.parent / "data" / "vectorstore_simple")
     return KnowledgeSearch(persist_directory=persist_dir)
 
 @st.cache_resource
